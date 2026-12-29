@@ -646,6 +646,9 @@ body.vw-page .cols,body.vw-page #modeTabs{display:none}
 .g .play .plg{width:1.3em;height:1.3em;object-fit:contain}
 .g .play .px{display:flex;align-items:center;padding:0 .9em;font:800 1.45em/1.05 var(--f-score);text-transform:uppercase;letter-spacing:.01em;min-width:0;overflow:hidden}
 .g .play .px span{display:-webkit-box;-webkit-line-clamp:2;-webkit-box-orient:vertical;overflow:hidden}
+/* football's short play line stays on one line (shrinks to fit, wraps only as a last resort) */
+.g .play .px.one span{display:block;white-space:nowrap;min-width:0}
+.g .play .px.one.wrap span{display:-webkit-box;white-space:normal}
 @keyframes drop{from{transform:scaleY(0);opacity:0}to{transform:none;opacity:1}}
 /* tracked NFL / NBA players: stat strip under the game */
 .g .pl{position:absolute;left:1.15em;right:.55em;top:calc(100% + .05em);height:3em;display:flex;gap:.45em;z-index:1}
@@ -1852,6 +1855,49 @@ function playHead(sport, delta, type){
   if (sport === 'bsb') return delta > 1 ? delta + ' Runs Score' : 'Run Scores';
   return delta === 3 ? '3-Pointer' : delta === 1 ? 'Free Throw' : delta === 2 ? '2 Points' : 'Score';
 }
+// Football scoring plays in the short style: "Byrum Brown: 44-Yard TD Run", "Chas Nimrod: 65-Yard Receiving TD",
+// "Auburn: Fumble Recovery for TD". Reads ESPN's summary text ("Smith 34 Yd pass from Jones (Doe Kick)") and,
+// as a fallback, play-by-play text ("(Shotgun) B.Smith pass short right to J.Doe for 34 yards, TOUCHDOWN").
+function shortPlay(text, head, team){
+  let s = String(text || '').replace(/\s+/g, ' ').trim();
+  if (!s) return '';
+  const yd = n => +n > 0 ? n + '-Yard ' : '';
+  const isTD = /touchdown/i.test(head || '') || /touchdown|\bTD\b/i.test(s);
+  if (/safety/i.test(s) || /safety/i.test(head || '')) return team + ': Safety';
+  // summary style: "<player> <N> Yd <what> (<conversion>)"
+  const base = s.replace(/(\s*\([^)]*\))+\s*\.?$/, '').trim();
+  let m = base.match(/^(.+?)\s+(\d+)[\s-]*(?:yds?|yards?)\.?\s+(.+)$/i);
+  if (m && !/^\(/.test(m[1])) {
+    const who = m[1].trim(), n = m[2], w = m[3].toLowerCase();
+    if (/field goal|\bfg\b/.test(w) && !/return|blocked|missed/.test(w)) return who + ': ' + yd(n) + 'Field Goal';
+    if (/fumble/.test(w)) return team + ': ' + (+n >= 5 ? n + '-Yard Fumble Return for TD' : 'Fumble Recovery for TD');
+    if (/interception|int\b/.test(w)) return who + ': ' + yd(n) + 'Pick-Six';
+    if (/blocked punt/.test(w)) return who + ': ' + yd(n) + 'Blocked Punt TD';
+    if (/blocked (field goal|fg)/.test(w)) return who + ': ' + yd(n) + 'Blocked FG TD';
+    if (/missed (field goal|fg)/.test(w)) return who + ': ' + yd(n) + 'Missed FG Return TD';
+    if (/punt/.test(w)) return who + ': ' + yd(n) + 'Punt Return TD';
+    if (/kick/.test(w)) return who + ': ' + yd(n) + 'Kick Return TD';
+    if (/pass|reception|catch/.test(w)) return who + ': ' + yd(n) + 'Receiving TD';
+    if (/^(rush|run)/.test(w)) return who + ': ' + yd(n) + 'TD Run';
+  }
+  // play-by-play style, only when it was a touchdown
+  if (isTD) {
+    const pbp = s.replace(/^\([^)]*\)\s*/, '');
+    if (/fumble/i.test(pbp) && /recover/i.test(pbp)) return team + ': Fumble Recovery for TD';
+    if (/intercept/i.test(pbp)) { m = pbp.match(/intercepted by ([^,]+?)(?: at| for|,|\.)/i); if (m) return m[1].trim() + ': Pick-Six'; }
+    m = pbp.match(/pass\b.*?\bto ([^,]+?) for (\d+) (?:yds?|yards?)/i);
+    if (m) return m[1].trim() + ': ' + yd(m[2]) + 'Receiving TD';
+    m = pbp.match(/^(.+?) (?:run|rush|scrambles?|up the middle|left|right|sacked)\b.*?for (\d+) (?:yds?|yards?)/i);
+    if (m && !/pass/i.test(pbp)) return m[1].trim() + ': ' + yd(m[2]) + 'TD Run';
+  }
+  // anything else: ESPN's text without the conversion, or just the team and what happened if that's long
+  return base.length <= 40 ? base : team + ': ' + (head || 'Score');
+}
+// the line under the scoring play's head: football gets the short style, other sports keep ESPN's text
+function playLine(g, p){
+  const t = p.side === 'a' ? g.away : g.home, name = teamLabel(t, 'school');
+  return (isFB(g.sport) && shortPlay(p.text, p.head, name)) || p.text || (name + ' scores');
+}
 // a scoring play shows on this output if the output's setting covers the sport and it's still fresh
 // football plays stay under their game for at least a minute; other sports for the "scoring play seconds" setting
 const playDur = (sport, b) => (isFB(sport) ? Math.max(60, b.playSecs) : b.playSecs) * 1000;
@@ -1876,7 +1922,7 @@ function playHTML(g, p){
   // tied to the score it came with, so the full play text arriving later doesn't replay the drop
   const a = animStyle('play|' + g.key + '|' + g.away.score + '-' + g.home.score, 520);
   return '<div class="play' + a.cls + '"' + a.style + '><span class="ph">' + (t.id || t.logo ? logoHTML(t, 'plg') : '') + '<span>' + esc(p.head) + '</span></span>' +
-    '<span class="px"><span>' + esc(p.text || (t.name + ' scores')) + '</span></span></div>';
+    '<span class="px' + (isFB(g.sport) ? ' one' : '') + '"><span>' + esc(playLine(g, p)) + '</span></span></div>';
 }
 
 function cardHTML(g, ctx){
@@ -1938,6 +1984,12 @@ function fitNames(root){
   root.querySelectorAll('.stand.ldrs:not(.wide) .srow.ld .sn').forEach(el => {
     el.style.fontSize = ''; const full = parseFloat(getComputedStyle(el).fontSize); let f = 1;
     while (el.scrollWidth > el.clientWidth + 1 && f > 0.6) { f -= 0.04; el.style.fontSize = (full * f) + 'px'; }
+  });
+  root.querySelectorAll('.g .play .px.one').forEach(el => {
+    const sp = el.firstElementChild; if (!sp) return;
+    el.classList.remove('wrap'); sp.style.fontSize = ''; let f = 1;
+    while (sp.scrollWidth > sp.clientWidth + 1 && f > 0.72) { f -= 0.04; sp.style.fontSize = f.toFixed(2) + 'em'; }
+    if (sp.scrollWidth > sp.clientWidth + 1) { el.classList.add('wrap'); sp.style.fontSize = ''; }
   });
   root.querySelectorAll('.g .nm').forEach(el => {
     const rg = document.createRange(); rg.selectNodeContents(el);
@@ -2057,7 +2109,7 @@ function boardHTML(pages, idx, b, opt){
   return h + '</div>';
 }
 
-if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports = {norm, manualGame, statusInfo, buildPages, geometry, boardHTML, DEFAULT_BOARD, playsOn, fitNames}; return; }
+if (typeof document === 'undefined') { if (typeof module !== 'undefined') module.exports = {norm, manualGame, statusInfo, buildPages, geometry, boardHTML, DEFAULT_BOARD, playsOn, fitNames, shortPlay, playLine}; return; }
 
 /* ================= state ================= */
 window.__sbLogo = img => { const fb = img.getAttribute('data-fb'); if (fb) { img.setAttribute('data-fb',''); img.src = fb; } else { img.onerror = null; img.style.visibility = 'hidden'; } };
@@ -2823,7 +2875,7 @@ function feedGame(g, slot, b){
     down: isFB(g.sport) && g.state === 'in' && !isHalf(g) ? (g.sit.down || '') : '', network: g.tv || '',
     start_time: g.date && !g.manual ? new Date(g.date).toLocaleTimeString('en-US', {hour: 'numeric', minute: '2-digit', timeZone: TZ}) : '',
     upset: upsetTag(g, b.upsets), leader: g.state !== 'pre' && isFinite(as) && isFinite(hs) && as !== hs ? (as > hs ? 'away' : 'home') : '',
-    play_head: p ? p.head : '', play_text: p ? p.text : '', players: playersFor(g).map(x => (x.p.label || x.p.name) + ': ' + plText(x.s)).join(' | '),
+    play_head: p ? p.head : '', play_text: p ? playLine(g, p) : '', players: playersFor(g).map(x => (x.p.label || x.p.name) + ': ' + plText(x.s)).join(' | '),
     top_scorer: isHoops(g.sport) && g.top && g.top.pts >= TOP_MIN ? g.top.name + ' (' + g.top.team + '): ' + g.top.line : ''}, side(g.away, 'away'), side(g.home, 'home'));
 }
 function buildFeed(){
